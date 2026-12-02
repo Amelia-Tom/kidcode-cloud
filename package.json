@@ -1,0 +1,27 @@
+{
+  "name": "kidcode-cloud",
+  "private": true,
+  "license": "UNLICENSED",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "turbo dev",
+    "build": "turbo build",
+    "start": "pnpm --filter @kidcode/web start",
+    "test": "node --test tests/*.test.mjs",
+    "tenant:test": "node --test tests/tenant.test.mjs",
+    "typecheck": "turbo typecheck",
+    "test:e2e": "node tests/browser.e2e.cjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.1",
+    "turbo": "^2.9.0"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.3.15",
+    "pg": "^8.16.0",
+    "zod": "^4.0.0"
+  }
+}

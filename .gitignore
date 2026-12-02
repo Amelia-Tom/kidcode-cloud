@@ -1,0 +1,9 @@
+node_modules/
+.next/
+.turbo/
+.kidcode/
+*.tsbuildinfo
+.env*
+!.env.example
+generated_images/
+apps/web/next-env.d.ts

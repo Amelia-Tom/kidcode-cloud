@@ -1,8 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { AppearanceControl } from './appearance';
 import { Assignments } from './assignments';
+import { ScheduleNotices } from './schedule-notices';
 import {
   FamilyAssignments,
   familyAssignmentProgress,
@@ -22,6 +24,8 @@ import {
   Code2,
   Command,
   GraduationCap,
+  LayoutGrid,
+  Settings2,
   Home,
   Layers3,
   LogOut,
@@ -70,6 +74,7 @@ const roleSections = {
       items: [
         { id: 'overview', label: '教学工作台', icon: Home },
         { id: 'schedule', label: '我的课表', icon: CalendarDays },
+        { id: 'scheduleChanges', label: '课务提醒', icon: CalendarDays },
         { id: 'feedback', label: '课后反馈', icon: ClipboardCheck },
         { id: 'assignments', label: '班级作业', icon: Code2 },
       ],
@@ -82,6 +87,7 @@ const roleSections = {
         { id: 'overview', label: '家长首页', icon: Home },
         { id: 'familyAssignments', label: '作业进度', icon: BookOpen },
         { id: 'schedule', label: '孩子的课表', icon: CalendarDays },
+        { id: 'scheduleChanges', label: '课务提醒', icon: CalendarDays },
         { id: 'feedback', label: '课后反馈', icon: ClipboardCheck },
         { id: 'billing', label: '课时与订单', icon: Wallet },
         { id: 'leave', label: '请假记录', icon: ClipboardCheck },
@@ -109,6 +115,7 @@ const roleSections = {
 const tenants = { xinghe: '星河编程学院', qiming: '启明创客中心' };
 const descriptions: Record<string, string> = {
   overview: '统筹排课、教学、学员与招生，帮助校区高效运营。',
+  scheduleChanges: '查看课次改期或取消的详情和更新时间。',
   schedule: '查看班级课表、课堂点名及课程状态。',
   leads: '跟进意向学员，记录从首次接触到签约的进度。',
   students: '管理学员档案、所属班级和课时余额。',
@@ -155,10 +162,21 @@ async function api(action: string, input?: object, key?: string) {
   return data;
 }
 
+const scheduleFilters = [
+  { id: 'all', label: '全部' },
+  { id: 'upcoming', label: '即将上课' },
+  { id: 'ended', label: '已结束' },
+  { id: 'cancelled', label: '已取消' },
+] as const;
+type ScheduleFilter = (typeof scheduleFilters)[number]['id'];
+
 export function Workspace() {
   const [data, setData] = useState<Snapshot>(initial);
   const [page, setPage] = useState('overview');
+  const [scheduleFilter, setScheduleFilter] = useState<ScheduleFilter>('all');
   const [query, setQuery] = useState('');
+  const searchField = useRef<HTMLInputElement>(null);
+  const [focusModules, setFocusModules] = useState(false);
   const [menu, setMenu] = useState<'tenant' | 'role' | null>(null);
   const [mobile, setMobile] = useState(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
@@ -200,11 +218,39 @@ export function Workspace() {
     };
   }, []);
 
+  useEffect(() => {
+    if (page === 'modules' && focusModules) {
+      searchField.current?.focus();
+      setFocusModules(false);
+    }
+  }, [page, focusModules]);
+
+  useEffect(() => {
+    if (!mobile) return;
+    function dismiss(event: KeyboardEvent) {
+      if (event.key === 'Escape') setMobile(false);
+    }
+    window.addEventListener('keydown', dismiss);
+    return () => window.removeEventListener('keydown', dismiss);
+  }, [mobile]);
+
   const { actor, records, balances, tenantName } = data;
   const nav = actor.role === 'admin' ? sections : roleSections[actor.role];
+  const modules = nav
+    .flatMap((group) => group.items)
+    .filter((item) => item.id !== 'overview' || actor.role === 'ops');
   const label =
-    nav.flatMap((group) => group.items).find((item) => item.id === page)
-      ?.label ?? '工作台';
+    page === 'modules'
+      ? '功能台'
+      : (nav.flatMap((group) => group.items).find((item) => item.id === page)
+          ?.label ?? '工作台');
+  const shownModules = modules.filter((item) =>
+    item.label.includes(query.trim()),
+  );
+  function openModuleSearch() {
+    if (page !== 'modules') navigate('modules');
+    setFocusModules(true);
+  }
   const list = (kind: string) =>
     records.filter((record) => record.kind === kind);
   const entity = (id?: string) => records.find((record) => record.id === id);
@@ -219,12 +265,17 @@ export function Workspace() {
           entry.source,
           entity(entry.studentId)?.name,
           entity(entry.classId)?.name,
+          entity(entry.classId)?.teacher,
+          entity(entry.classId)?.campus,
+          entity(entry.classId)?.room,
         ].some((value) =>
           value?.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
         ) || !query.trim(),
     );
   function navigate(id: string) {
     setPage(id);
+    setScheduleFilter('all');
+    window.scrollTo(0, 0);
     setQuery('');
     setMobile(false);
     setStatus({ text: '', error: false });
@@ -268,7 +319,7 @@ export function Workspace() {
     dateStyle: 'short',
   }).format(new Date());
   const upcoming = sortSessions(list('session')).filter(
-    (entry) => Date.parse(entry.end ?? '') >= Date.now(),
+    (entry) => !entry.cancelledAt && Date.parse(entry.end ?? '') >= Date.now(),
   );
   const open = (action: string, entry?: Entry) => {
     setStatus({ text: '', error: false });
@@ -294,15 +345,18 @@ export function Workspace() {
           '操作',
         ]}
         empty="暂无符合条件的课次"
+        variant="schedule"
         rows={entries.map((entry) => {
           const classroom = entity(entry.classId);
           const settled = list('attendance').some(
             (attendance) => attendance.sessionId === entry.id,
           );
+          const cancelled = Boolean(entry.cancelledAt);
           const begun = Date.parse(entry.start ?? '') <= Date.now();
           const finished = Date.parse(entry.end ?? '') <= Date.now();
           const pending = list('leave').some(
-            (leave) => leave.sessionId === entry.id,
+            (leave) =>
+              leave.sessionId === entry.id && leave.status !== '已撤回',
           );
           return [
             <span className="date-cell" key="date">
@@ -312,6 +366,9 @@ export function Workspace() {
             <strong key="class">
               {entry.topic}
               <small>{classroom?.name}</small>
+              {entry.cancellationReason && (
+                <small>取消原因：{entry.cancellationReason}</small>
+              )}
             </strong>,
             classroom?.teacher,
             classroom?.campus && (
@@ -322,36 +379,90 @@ export function Workspace() {
             ),
             <Pill
               key="status"
-              tone={settled ? 'green' : begun ? 'orange' : 'blue'}
+              tone={
+                cancelled || (begun && !settled)
+                  ? 'orange'
+                  : settled
+                    ? 'green'
+                    : 'blue'
+              }
             >
-              {settled
-                ? '已结算'
-                : finished
-                  ? '待结算'
-                  : begun
-                    ? '进行中'
-                    : '待上课'}
+              {cancelled
+                ? '已取消'
+                : settled
+                  ? '已结算'
+                  : finished
+                    ? '待结算'
+                    : begun
+                      ? '进行中'
+                      : '待上课'}
             </Pill>,
             <div className="row-actions" key="actions">
-              {canTeach && begun && !settled && (
-                <button onClick={() => open('attendance', entry)}>点名</button>
+              {cancelled ? (
+                <span className="muted">—</span>
+              ) : (
+                <>
+                  {actor.role === 'admin' && !begun && !settled && (
+                    <>
+                      <button onClick={() => open('reschedule', entry)}>
+                        改期
+                      </button>
+                      <button onClick={() => open('cancelSession', entry)}>
+                        取消课程
+                      </button>
+                    </>
+                  )}
+                  {canTeach && begun && !settled && (
+                    <button onClick={() => open('attendance', entry)}>
+                      点名
+                    </button>
+                  )}
+                  {canTeach && begun && (
+                    <button onClick={() => open('feedback', entry)}>
+                      反馈
+                    </button>
+                  )}
+                  {actor.role === 'parent' && !begun && !pending && (
+                    <button onClick={() => open('leave', entry)}>请假</button>
+                  )}
+                  {!(actor.role === 'admin' && !begun && !settled) &&
+                    (!canTeach || !begun) &&
+                    !(actor.role === 'parent' && !begun && !pending) && (
+                      <span className="muted">—</span>
+                    )}
+                </>
               )}
-              {canTeach && begun && (
-                <button onClick={() => open('feedback', entry)}>反馈</button>
-              )}
-              {actor.role === 'parent' && !begun && !pending && (
-                <button onClick={() => open('leave', entry)}>请假</button>
-              )}
-              {(!canTeach || !begun) &&
-                !(actor.role === 'parent' && !begun && !pending) && (
-                  <span className="muted">—</span>
-                )}
             </div>,
           ];
         })}
       />
     );
   }
+
+  const scheduleChanges = list('scheduleChange').reverse();
+  const unreadScheduleChanges = scheduleChanges.filter(
+    (change) => !change.readAt,
+  ).length;
+  const markScheduleRead = (noticeId: string) =>
+    void run('readScheduleChange', { noticeId });
+  const latestScheduleChange = scheduleChanges[0];
+  const scheduleNotice = latestScheduleChange && (
+    <Panel
+      title="最近课务变更"
+      subtitle={`未读 ${unreadScheduleChanges} 条`}
+      action={
+        <LinkButton onClick={() => navigate('scheduleChanges')}>
+          查看变更记录
+        </LinkButton>
+      }
+    >
+      <ScheduleNotices
+        changes={[latestScheduleChange]}
+        onRead={markScheduleRead}
+        busy={running}
+      />
+    </Panel>
+  );
 
   function dashboard() {
     if (actor.role === 'ops')
@@ -402,6 +513,7 @@ export function Workspace() {
             title={`${child?.name ?? '孩子'}的学习概况`}
             description={`剩余 ${balances[child?.id ?? ''] ?? 0} 课时 · ${entity(child?.classId)?.name ?? '未分班'}`}
           />
+          {scheduleNotice}
           <Panel
             title="作业进度"
             subtitle={`待提交 ${familyAssignmentProgress(records).filter((item) => item.state === '待提交').length} 份`}
@@ -431,6 +543,7 @@ export function Workspace() {
             title="开始今天的教学。"
             description="查看我的课堂、提交点名，向家长发布课后反馈。"
           />
+          {scheduleNotice}
           <Panel title="我的课程">
             {scheduleTable(sortSessions(list('session')))}
           </Panel>
@@ -563,14 +676,84 @@ export function Workspace() {
 
   function content() {
     switch (page) {
+      case 'modules':
+        return shownModules.length ? (
+          <div className="module-grid" aria-label="可用功能">
+            {shownModules.map((item) => (
+              <button
+                type="button"
+                className="module-card"
+                data-module={item.id}
+                key={item.id}
+                onClick={() => navigate(item.id)}
+              >
+                <span className="module-label">{item.label}</span>
+                <span className="module-icon" aria-hidden="true">
+                  <item.icon size={26} strokeWidth={2} />
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="panel empty">
+            {query.trim() ? '未找到匹配的功能' : '当前身份可从首页查看机构目录'}
+          </div>
+        );
       case 'overview':
         return dashboard();
-      case 'schedule':
+      case 'scheduleChanges':
         return (
-          <Panel title="课程列表">
-            {scheduleTable(sortSessions(search(list('session'))))}
+          <Panel
+            title="课务变更记录"
+            subtitle={`未读 ${unreadScheduleChanges} 条`}
+          >
+            <ScheduleNotices
+              changes={search(scheduleChanges)}
+              onRead={markScheduleRead}
+              busy={running}
+            />
           </Panel>
         );
+      case 'schedule': {
+        const all = sortSessions(search(list('session')));
+        const now = Date.now();
+        const byFilter = {
+          all,
+          upcoming: all.filter(
+            (entry) =>
+              !entry.cancelledAt && Date.parse(entry.start ?? '') > now,
+          ),
+          ended: all
+            .filter(
+              (entry) =>
+                !entry.cancelledAt && Date.parse(entry.end ?? '') <= now,
+            )
+            .reverse(),
+          cancelled: all.filter((entry) => entry.cancelledAt),
+        };
+        return (
+          <Panel title="课程列表">
+            <div
+              className="schedule-filters"
+              role="group"
+              aria-label="课次时间筛选"
+            >
+              {scheduleFilters.map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={scheduleFilter === id}
+                  onClick={() => setScheduleFilter(id)}
+                >
+                  {label}
+                  <span aria-hidden="true">{byFilter[id].length}</span>
+                </button>
+              ))}
+            </div>
+            {scheduleTable(byFilter[scheduleFilter])}
+          </Panel>
+        );
+      }
       case 'leads':
         return (
           <Panel title="全部线索">
@@ -722,13 +905,7 @@ export function Workspace() {
         return (
           <Panel title="请假申请">
             <Table
-              headers={[
-                '学员',
-                '课程',
-                '原因',
-                '状态',
-                ...(actor.role === 'admin' ? ['处理'] : []),
-              ]}
+              headers={['学员', '课程', '原因', '状态', '处理']}
               rows={search(list('leave')).map((entry) => [
                 entity(entry.studentId)?.name,
                 entity(entry.sessionId)?.topic,
@@ -770,7 +947,24 @@ export function Workspace() {
                         '—'
                       ),
                     ]
-                  : []),
+                  : [
+                      entry.status === '待审批' &&
+                      Date.parse(entity(entry.sessionId)?.start ?? '') >
+                        Date.now() ? (
+                        <div className="row-actions" key="withdraw">
+                          <button
+                            disabled={running}
+                            onClick={() =>
+                              void run('withdrawLeave', { id: entry.id })
+                            }
+                          >
+                            撤回申请
+                          </button>
+                        </div>
+                      ) : (
+                        '—'
+                      ),
+                    ]),
               ])}
             />
           </Panel>
@@ -865,7 +1059,10 @@ export function Workspace() {
           onClick={() => setMobile(false)}
         />
       )}
-      <aside className={`sidebar ${mobile ? 'expanded' : ''}`}>
+      <aside
+        className={`sidebar ${mobile ? 'expanded' : ''}`}
+        id="workspace-sidebar"
+      >
         <button className="brand-button" onClick={() => navigate('overview')}>
           <Brand />
         </button>
@@ -895,6 +1092,16 @@ export function Workspace() {
           )}
         </div>
         <nav aria-label="工作台导航">
+          <button
+            className={
+              page === 'modules' ? 'active module-shortcut' : 'module-shortcut'
+            }
+            aria-current={page === 'modules' ? 'page' : undefined}
+            onClick={() => navigate('modules')}
+          >
+            <LayoutGrid size={19} />
+            <span>功能台</span>
+          </button>
           {nav.map((group) => (
             <div className="nav-group" key={group.title}>
               <p>{group.title}</p>
@@ -907,6 +1114,12 @@ export function Workspace() {
                 >
                   <item.icon size={19} strokeWidth={1.8} />
                   <span>{item.label}</span>
+                  {item.id === 'scheduleChanges' &&
+                    unreadScheduleChanges > 0 && (
+                      <span className="nav-unread" aria-hidden="true">
+                        {unreadScheduleChanges}
+                      </span>
+                    )}
                   {page === item.id && (
                     <ChevronRight size={14} className="nav-arrow" />
                   )}
@@ -929,6 +1142,8 @@ export function Workspace() {
             <button
               className="icon-button mobile-toggle"
               aria-label="打开导航"
+              aria-expanded={mobile}
+              aria-controls="workspace-sidebar"
               onClick={() => setMobile(true)}
             >
               <Menu size={20} />
@@ -940,6 +1155,7 @@ export function Workspace() {
             <strong>{label}</strong>
           </div>
           <div className="top-tools">
+            <AppearanceControl />
             <button
               aria-label="帮助"
               className="help-button"
@@ -962,6 +1178,11 @@ export function Workspace() {
                 </span>
                 <span>{roleNames[actor.role]}</span>
                 <ChevronDown size={15} />
+                <Settings2
+                  className="mobile-account-icon"
+                  size={22}
+                  aria-hidden="true"
+                />
               </button>
               {menu === 'role' && (
                 <div className="drop role-menu">
@@ -992,15 +1213,23 @@ export function Workspace() {
             </button>
           </aside>
         )}
-        <main className="main-content">
+        <main
+          className={
+            page === 'modules'
+              ? 'main-content module-main'
+              : 'main-content ios-business'
+          }
+        >
           <div className="page-heading">
             <div>
               <h1>{label}</h1>
-              <p>
-                {page === 'overview' && actor.role !== 'admin'
-                  ? tenantName
-                  : descriptions[page]}
-              </p>
+              {page !== 'modules' && (
+                <p>
+                  {page === 'overview' && actor.role !== 'admin'
+                    ? tenantName
+                    : descriptions[page]}
+                </p>
+              )}
             </div>
             <div className="heading-actions">
               {actor.role === 'admin' && page === 'overview' && (
@@ -1050,11 +1279,14 @@ export function Workspace() {
             </div>
           )}
           {page !== 'overview' && page !== 'exercise' && (
-            <label className="search">
+            <div
+              className={page === 'modules' ? 'search module-search' : 'search'}
+            >
               <Search size={17} />
               <input
-                aria-label="搜索记录"
-                placeholder="搜索当前页面…"
+                ref={searchField}
+                aria-label={page === 'modules' ? '搜索功能' : '搜索记录'}
+                placeholder={page === 'modules' ? '搜索功能' : '搜索当前页面…'}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
@@ -1067,7 +1299,7 @@ export function Workspace() {
                   <X size={15} />
                 </button>
               )}
-            </label>
+            </div>
           )}
           {!loaded ? (
             <Panel title="正在载入工作台">
@@ -1084,6 +1316,28 @@ export function Workspace() {
           </footer>
         </main>
       </div>
+      <nav className="mobile-dock" aria-label="快捷导航">
+        <button
+          type="button"
+          aria-current={page === 'overview' ? 'page' : undefined}
+          onClick={() => navigate('overview')}
+        >
+          <Home size={22} />
+          <span>首页</span>
+        </button>
+        <button type="button" onClick={openModuleSearch}>
+          <Search size={22} />
+          <span>查找</span>
+        </button>
+        <button
+          type="button"
+          aria-current={page === 'modules' ? 'page' : undefined}
+          onClick={() => navigate('modules')}
+        >
+          <LayoutGrid size={22} />
+          <span>功能</span>
+        </button>
+      </nav>
       {dialog && (
         <CommandDialog
           key={`${dialog.action}/${dialog.entry?.id ?? ''}`}
@@ -1148,36 +1402,43 @@ function Table({
   headers,
   rows,
   empty = '暂无记录',
+  variant = 'standard',
 }: {
   headers: string[];
   rows: React.ReactNode[][];
   empty?: string;
+  variant?: 'standard' | 'schedule';
 }) {
   return (
     <div className="table-scroll">
-      <table>
-        <thead>
-          <tr>
+      <table className="responsive-records" data-variant={variant} role="table">
+        <thead role="rowgroup">
+          <tr role="row">
             {headers.map((header, index) => (
-              <th key={header} scope="col">
+              <th key={header} scope="col" role="columnheader">
                 {header}
                 {index === 0 && <ArrowDown size={12} />}
               </th>
             ))}
           </tr>
         </thead>
-        <tbody>
+        <tbody role="rowgroup">
           {rows.length ? (
             rows.map((row, index) => (
-              <tr key={index}>
+              <tr key={index} role="row" className="record-row">
                 {row.map((cell, i) => (
-                  <td key={i}>{cell ?? '—'}</td>
+                  <td key={i} role="cell">
+                    <span className="record-label" aria-hidden="true">
+                      {headers[i]}
+                    </span>
+                    <div className="record-value">{cell ?? '—'}</div>
+                  </td>
                 ))}
               </tr>
             ))
           ) : (
-            <tr>
-              <td colSpan={headers.length} className="empty">
+            <tr role="row">
+              <td role="cell" colSpan={headers.length} className="empty">
                 {empty}
               </td>
             </tr>

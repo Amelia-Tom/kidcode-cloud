@@ -24,6 +24,8 @@ const policy = {
     'course',
     'class',
     'session',
+    'reschedule',
+    'cancelSession',
     'order',
     'attendance',
     'feedback',
@@ -31,8 +33,14 @@ const policy = {
     'assignment',
     'reviewSubmission',
   ],
-  teacher: ['attendance', 'feedback', 'assignment', 'reviewSubmission'],
-  parent: ['leave'],
+  teacher: [
+    'attendance',
+    'feedback',
+    'assignment',
+    'reviewSubmission',
+    'readScheduleChange',
+  ],
+  parent: ['leave', 'withdrawLeave', 'readScheduleChange'],
   student: ['exercise', 'submission'],
 };
 const ready = (globalThis[Symbol.for('kidcode.seed')] ??= {});
@@ -64,6 +72,15 @@ async function snapshot(tx) {
   };
 }
 
+function scheduleNoticeClass(records, role) {
+  if (role === 'teacher') return demoClass;
+  if (role === 'parent') {
+    return records.find(
+      (record) => record.kind === 'student' && record.id === demoStudent,
+    )?.classId;
+  }
+}
+
 export async function overview(db, actor) {
   if (actor.role === 'ops') {
     return { records: [], balances: {} };
@@ -86,11 +103,14 @@ export async function overview(db, actor) {
         .filter((record) => record.kind === 'class' && classes.has(record.id))
         .map((record) => record.courseId),
     );
+    const noticeClass = scheduleNoticeClass(records, actor.role);
     const allowed = records.filter((record) => {
       if (record.kind === 'student') return ids.has(record.id);
       if (record.kind === 'class') return classes.has(record.id);
       if (record.kind === 'course') return courses.has(record.id);
       if (record.kind === 'session') return classes.has(record.classId);
+      if (record.kind === 'scheduleChange')
+        return Boolean(noticeClass) && record.classId === noticeClass;
       if (record.kind === 'attendance')
         return actor.role === 'teacher' && classes.has(record.classId);
       if (record.kind === 'feedback')
@@ -112,6 +132,10 @@ export async function overview(db, actor) {
     });
     return {
       records: allowed.map((record) => {
+        if (record.kind === 'scheduleChange') {
+          const { readBy, ...notice } = record;
+          return { ...notice, readAt: readBy?.[actor.role] ?? null };
+        }
         if (actor.role === 'parent') {
           const { id, kind, createdAt } = record;
           if (kind === 'assignment') {
@@ -247,15 +271,42 @@ export async function execute(db, actor, action, input, requestId) {
         get(data.courseId, 'course');
         await insert('class', data);
         break;
-      case 'session': {
-        const target = get(data.classId, 'class');
+      case 'session':
+      case 'reschedule': {
+        const original =
+          action === 'reschedule' ? get(data.sessionId, 'session') : null;
+        if (original?.cancelledAt) conflict('课程已取消');
+        const revision = original?.scheduleRevision ?? 0;
+        if (original && revision !== data.expectedRevision)
+          conflict('课程时间已更新，请刷新后再编辑');
+        const target = get(original?.classId ?? data.classId, 'class');
         const from = Date.parse(data.start);
         const to = Date.parse(data.end);
         if (to <= from || to - from > 8 * 3_600_000)
           conflict('课程结束时间须晚于开始时间，且跨度最多 8 小时');
+        if (original) {
+          const now = Date.now();
+          if (
+            Date.parse(original.start) <= now ||
+            records.some(
+              (record) =>
+                record.kind === 'attendance' &&
+                record.sessionId === original.id,
+            )
+          )
+            conflict('已开始或已结算的课程不可改期');
+          if (from <= now) conflict('新的开始时间须晚于当前时间');
+          if (
+            from === Date.parse(original.start) &&
+            to === Date.parse(original.end)
+          )
+            break;
+        }
         for (const session of records.filter(
           (record) =>
             record.kind === 'session' &&
+            record.id !== original?.id &&
+            !record.cancelledAt &&
             Date.parse(record.start) < to &&
             Date.parse(record.end) > from,
         )) {
@@ -268,7 +319,79 @@ export async function execute(db, actor, action, input, requestId) {
             conflict('该时间段的老师、教室或班级已有排课');
           }
         }
-        await insert('session', data);
+        if (original) {
+          const start = new Date(from).toISOString();
+          const end = new Date(to).toISOString();
+          await update(original.id, {
+            start,
+            end,
+            scheduleRevision: revision + 1,
+          });
+          await insert('scheduleChange', {
+            sessionId: original.id,
+            classId: original.classId,
+            topic: original.topic,
+            previousStart: original.start,
+            previousEnd: original.end,
+            start,
+            end,
+          });
+        } else {
+          await insert('session', data);
+        }
+        break;
+      }
+      case 'cancelSession': {
+        const session = get(data.sessionId, 'session');
+        const revision = session.scheduleRevision ?? 0;
+        if (session.cancelledAt) conflict('课程已取消');
+        if (revision !== data.expectedRevision)
+          conflict('课程时间已更新，请刷新后再操作');
+        const now = Date.now();
+        if (
+          Date.parse(session.start) <= now ||
+          records.some(
+            (record) =>
+              record.kind === 'attendance' && record.sessionId === session.id,
+          )
+        )
+          conflict('已开始或已结算的课程不可取消');
+        await update(session.id, {
+          cancelledAt: new Date(now).toISOString(),
+          cancellationReason: data.reason,
+          scheduleRevision: revision + 1,
+        });
+        for (const leave of records.filter(
+          (record) =>
+            record.kind === 'leave' &&
+            record.sessionId === session.id &&
+            record.status === '待审批',
+        )) {
+          await update(leave.id, { status: '课程已取消' });
+        }
+        await insert('scheduleChange', {
+          sessionId: session.id,
+          classId: session.classId,
+          topic: session.topic,
+          previousStart: session.start,
+          previousEnd: session.end,
+          cancellationReason: data.reason,
+        });
+        break;
+      }
+      case 'readScheduleChange': {
+        const notice = get(data.noticeId, 'scheduleChange');
+        const noticeClass = scheduleNoticeClass(records, actor.role);
+        if (!noticeClass || notice.classId !== noticeClass)
+          throw new Problem(404, '未找到该课务提醒');
+        if (!notice.readBy?.[actor.role]) {
+          await update(notice.id, {
+            readBy: {
+              ...notice.readBy,
+              [actor.role]: new Date().toISOString(),
+            },
+          });
+        }
         break;
       }
       case 'order': {
@@ -280,6 +403,7 @@ export async function execute(db, actor, action, input, requestId) {
       case 'attendance': {
         const session = get(data.sessionId, 'session');
         if (actor.role === 'teacher' && session.classId !== demoClass) denied();
+        if (session.cancelledAt) conflict('已取消的课程不可点名');
         if (Date.parse(session.start) > Date.now())
           conflict('课程开始后才可提交点名');
         if (
@@ -321,6 +445,7 @@ export async function execute(db, actor, action, input, requestId) {
           denied();
         if (actor.role === 'teacher' && session.classId !== demoClass) denied();
         if (actor.role === 'parent' && data.studentId !== demoStudent) denied();
+        if (session.cancelledAt) conflict('课程已取消');
         if (action === 'leave' && Date.parse(session.start) <= Date.now())
           conflict('课程已经开始');
         if (action === 'feedback' && Date.parse(session.start) > Date.now())
@@ -329,6 +454,7 @@ export async function execute(db, actor, action, input, requestId) {
           records.some(
             (record) =>
               record.kind === action &&
+              (action !== 'leave' || record.status !== '已撤回') &&
               record.studentId === data.studentId &&
               record.sessionId === session.id,
           )
@@ -338,6 +464,16 @@ export async function execute(db, actor, action, input, requestId) {
           action,
           action === 'leave' ? { ...data, status: '待审批' } : data,
         );
+        break;
+      }
+      case 'withdrawLeave': {
+        const leave = get(data.id, 'leave');
+        if (leave.studentId !== demoStudent) denied();
+        if (leave.status !== '待审批') conflict('这条申请已经处理');
+        const session = get(leave.sessionId, 'session');
+        if (session.cancelledAt || Date.parse(session.start) <= Date.now())
+          conflict('仅可在开课前撤回申请');
+        await update(leave.id, { status: '已撤回' });
         break;
       }
       case 'reviewLeave': {

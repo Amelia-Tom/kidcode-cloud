@@ -35,6 +35,12 @@ export type Entry = {
   reviewComment?: string;
   reviewedAt?: string;
   reviewRevision?: number;
+  scheduleRevision?: number;
+  cancelledAt?: string;
+  cancellationReason?: string;
+  readAt?: string | null;
+  previousStart?: string;
+  previousEnd?: string;
 };
 export type Snapshot = {
   actor: { role: Role; tenant: Tenant };
@@ -66,4 +72,6 @@ export const money = (cents = 0) =>
     cents / 100,
   );
 export const sortSessions = (entries: Entry[]) =>
-  [...entries].sort((a, b) => (a.start ?? '').localeCompare(b.start ?? ''));
+  [...entries].sort(
+    (a, b) => Date.parse(a.start ?? '') - Date.parse(b.start ?? ''),
+  );

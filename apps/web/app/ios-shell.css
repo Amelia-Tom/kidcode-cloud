@@ -1,0 +1,11 @@
+:root {
+  --ios-bg: light-dark(#fbfbfb, #101011);
+  --ios-card: light-dark(white, #1d1d20);
+  --ios-ink: light-dark(#111, #f7f7f7);
+  --ios-muted: light-dark(#838383, #aaa);
+  --ios-line: light-dark(#dedede, #39393b);
+  --ios-soft: light-dark(#f2f2f2, #252528);
+  --ios-selected: light-dark(#eaeaea, #353537);
+  --ios-blue: light-dark(#008fdf, #65caff);
+  --ios-glass: color-mix(in srgb, var(--ios-bg) 80%, transparent);
+}

@@ -33,6 +33,18 @@ export const commands = {
     room: title,
   }),
   session: z.object({ classId: id, topic: title, start: date, end: date }),
+  readScheduleChange: z.object({ noticeId: id }),
+  cancelSession: z.object({
+    sessionId: id,
+    reason: note,
+    expectedRevision: z.number().int().nonnegative(),
+  }),
+  reschedule: z.object({
+    sessionId: id,
+    start: date,
+    end: date,
+    expectedRevision: z.number().int().nonnegative(),
+  }),
   order: z.object({
     studentId: id,
     hours,
@@ -41,6 +53,7 @@ export const commands = {
   attendance: z.object({ sessionId: id, present: z.array(id).max(150) }),
   feedback: z.object({ sessionId: id, studentId: id, body: note }),
   leave: z.object({ sessionId: id, studentId: id, reason: note }),
+  withdrawLeave: z.object({ id }),
   reviewLeave: z.object({ id, approved: z.boolean() }),
   assignment: z.object({
     classId: id,

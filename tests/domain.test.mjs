@@ -147,8 +147,28 @@ test('反馈和请假遵守家庭关系，学生只看到个人学习数据', as
     studentId: demoStudent,
     reason: '家中有事',
   });
+  const first = (await overview(db, parent)).records.find(
+    (r) => r.kind === 'leave',
+  );
+  await assert.rejects(run(teacher, 'withdrawLeave', { id: first.id }), {
+    status: 403,
+  });
+  await run(parent, 'withdrawLeave', { id: first.id });
+  await assert.rejects(
+    run(admin, 'reviewLeave', { id: first.id, approved: true }),
+    { status: 409 },
+  );
+  assert.equal(
+    (await overview(db, parent)).records.find((r) => r.id === first.id).status,
+    '已撤回',
+  );
+  await run(parent, 'leave', {
+    sessionId: futureSession,
+    studentId: demoStudent,
+    reason: '重新提交',
+  });
   const leave = (await overview(db, admin)).records.find(
-    (record) => record.kind === 'leave',
+    (record) => record.kind === 'leave' && record.status === '待审批',
   );
   await run(admin, 'reviewLeave', { id: leave.id, approved: true });
   const family = (await overview(db, parent)).records;
@@ -339,4 +359,254 @@ test('作业评语仅由有权限的老师维护，旧版本和跨机构写入�
   assert.equal(familyReview.reviewComment, reviewed.reviewComment);
   assert.ok(!Object.hasOwn(familyReview, 'reviewRevision'));
   assert.ok(!family.some((record) => record.id === otherSubmission));
+});
+
+test('教务改期沿用冲突检测，保留课次和请假，并拒绝旧版本', async () => {
+  const at = (hours) => new Date(Date.now() + hours * 3_600_000).toISOString();
+  await run(admin, 'session', {
+    classId: demoClass,
+    topic: '改期测试',
+    start: at(240),
+    end: at(241),
+  });
+  const original = (await overview(db, admin)).records.find(
+    (record) => record.topic === '改期测试',
+  );
+  await run(parent, 'leave', {
+    sessionId: original.id,
+    studentId: demoStudent,
+    reason: '家庭安排',
+  });
+  const change = {
+    sessionId: original.id,
+    start: at(240.5),
+    end: at(241.5),
+    expectedRevision: 0,
+  };
+  const collision = (await overview(db, admin)).records.find(
+    (record) => record.id === '00000000-0000-4000-8000-000000000401',
+  );
+  await assert.rejects(run(teacher, 'reschedule', change), { status: 403 });
+  await assert.rejects(
+    run({ ...admin, tenant: 'qiming' }, 'reschedule', change),
+    { status: 404 },
+  );
+  await assert.rejects(
+    run(admin, 'reschedule', { ...change, sessionId: pastSession }),
+    { status: 409 },
+  );
+  await assert.rejects(
+    run(admin, 'reschedule', { ...change, start: at(-2), end: at(-1) }),
+    { status: 409 },
+  );
+  await assert.rejects(
+    run(admin, 'reschedule', {
+      ...change,
+      start: collision.start,
+      end: collision.end,
+    }),
+    { status: 409 },
+  );
+  const key = randomUUID();
+  await Promise.all([
+    run(admin, 'reschedule', change, key),
+    run(admin, 'reschedule', change, key),
+  ]);
+  await assert.rejects(
+    run(admin, 'reschedule', { ...change, start: at(270), end: at(271) }),
+    { status: 409 },
+  );
+  for (const actor of [admin, teacher, parent, student]) {
+    const updated = (await overview(db, actor)).records.find(
+      (record) => record.id === original.id,
+    );
+    assert.equal(updated.start, change.start);
+    assert.equal(updated.end, change.end);
+    assert.equal(updated.scheduleRevision, 1);
+    assert.equal(updated.topic, original.topic);
+  }
+  const leave = (await overview(db, parent)).records.find(
+    (record) => record.kind === 'leave' && record.sessionId === original.id,
+  );
+  assert.equal(leave.status, '待审批');
+  const notices = async (actor) =>
+    (await overview(db, actor)).records.filter(
+      (record) =>
+        record.kind === 'scheduleChange' && record.sessionId === original.id,
+    );
+  for (const actor of [admin, teacher, parent]) {
+    const [notice, ...duplicates] = await notices(actor);
+    assert.equal(notice.previousStart, original.start);
+    assert.equal(notice.previousEnd, original.end);
+    assert.equal(notice.start, change.start);
+    assert.equal(notice.end, change.end);
+    assert.equal(duplicates.length, 0);
+  }
+  assert.equal((await notices({ ...parent, tenant: 'qiming' })).length, 0);
+  assert.equal((await notices(student)).length, 0);
+  await run(admin, 'reschedule', { ...change, expectedRevision: 1 });
+  assert.equal((await notices(parent)).length, 1);
+  const secondChange = {
+    ...change,
+    start: at(270),
+    end: at(271),
+    expectedRevision: 1,
+  };
+  await run(admin, 'reschedule', secondChange);
+  const history = await notices(parent);
+  assert.equal(history.length, 2);
+  assert.ok(
+    history.some(
+      (notice) =>
+        notice.previousStart === change.start &&
+        notice.start === secondChange.start,
+    ),
+  );
+
+  const otherClass = '00000000-0000-4000-8000-000000000202';
+  await run(admin, 'session', {
+    classId: otherClass,
+    topic: '另一班改期',
+    start: at(300),
+    end: at(301),
+  });
+  const otherSession = (await overview(db, admin)).records.find(
+    (record) => record.topic === '另一班改期',
+  );
+  await run(admin, 'reschedule', {
+    sessionId: otherSession.id,
+    start: at(302),
+    end: at(303),
+    expectedRevision: 0,
+  });
+  for (const actor of [teacher, parent]) {
+    assert.ok(
+      !(await overview(db, actor)).records.some(
+        (record) =>
+          record.kind === 'scheduleChange' &&
+          record.sessionId === otherSession.id,
+      ),
+    );
+  }
+  const [unread] = await notices(parent);
+  assert.equal(unread.readAt, null);
+  const receipt = { noticeId: unread.id };
+  await assert.rejects(run(student, 'readScheduleChange', receipt), {
+    status: 403,
+  });
+  await assert.rejects(
+    run({ ...parent, tenant: 'qiming' }, 'readScheduleChange', receipt),
+    { status: 404 },
+  );
+  const restrictedNotice = (await overview(db, admin)).records.find(
+    (record) =>
+      record.kind === 'scheduleChange' && record.sessionId === otherSession.id,
+  );
+  await assert.rejects(
+    run(teacher, 'readScheduleChange', { noticeId: restrictedNotice.id }),
+    { status: 404 },
+  );
+  await run(parent, 'readScheduleChange', receipt);
+  const read = async (actor) =>
+    (await notices(actor)).find((notice) => notice.id === unread.id);
+  const familyReceipt = await read(parent);
+  assert.ok(Number.isFinite(Date.parse(familyReceipt.readAt)));
+  assert.ok(!Object.hasOwn(familyReceipt, 'readBy'));
+  assert.equal((await read(teacher)).readAt, null);
+  await Promise.all([
+    run(parent, 'readScheduleChange', receipt),
+    run(teacher, 'readScheduleChange', receipt),
+  ]);
+  assert.equal((await read(parent)).readAt, familyReceipt.readAt);
+  assert.ok(Number.isFinite(Date.parse((await read(teacher)).readAt)));
+  assert.equal(
+    (await notices(parent)).filter((notice) => notice.readAt === null).length,
+    1,
+  );
+});
+
+test('取消未开始的课程释放排课时段，关闭待审批请假且不扣课', async () => {
+  const start = new Date(Date.now() + 20 * 86_400_000).toISOString();
+  const end = new Date(Date.parse(start) + 3_600_000).toISOString();
+  const course = { classId: demoClass, topic: '取消测试', start, end };
+  await run(admin, 'session', course);
+  const session = (await overview(db, admin)).records.find(
+    (record) => record.topic === course.topic,
+  );
+  const application = {
+    sessionId: session.id,
+    studentId: demoStudent,
+    reason: '家庭行程',
+  };
+  await run(parent, 'leave', application);
+  const before = (await overview(db, parent)).balances[demoStudent];
+  const cancellation = {
+    sessionId: session.id,
+    reason: '教室维护',
+    expectedRevision: 0,
+  };
+  await assert.rejects(run(parent, 'cancelSession', cancellation), {
+    status: 403,
+  });
+  await assert.rejects(
+    run(admin, 'cancelSession', { ...cancellation, expectedRevision: 1 }),
+    { status: 409 },
+  );
+  await assert.rejects(
+    run(admin, 'cancelSession', { ...cancellation, sessionId: pastSession }),
+    { status: 409 },
+  );
+  const key = randomUUID();
+  await Promise.all([
+    run(admin, 'cancelSession', cancellation, key),
+    run(admin, 'cancelSession', cancellation, key),
+  ]);
+  await assert.rejects(
+    run(teacher, 'attendance', {
+      sessionId: session.id,
+      present: [demoStudent],
+    }),
+    { status: 409 },
+  );
+  await assert.rejects(
+    run(teacher, 'feedback', {
+      sessionId: session.id,
+      studentId: demoStudent,
+      body: '反馈',
+    }),
+    { status: 409 },
+  );
+  await assert.rejects(run(parent, 'leave', application), { status: 409 });
+  await assert.rejects(
+    run(admin, 'reschedule', {
+      sessionId: session.id,
+      start,
+      end,
+      expectedRevision: 1,
+    }),
+    { status: 409 },
+  );
+  await run(admin, 'session', { ...course, topic: '重新腾出的时段' });
+  const family = await overview(db, parent);
+  assert.equal(family.balances[demoStudent], before);
+  assert.equal(
+    family.records.find(
+      (record) => record.kind === 'leave' && record.sessionId === session.id,
+    ).status,
+    '课程已取消',
+  );
+  for (const actor of [parent, teacher]) {
+    const notices = (await overview(db, actor)).records.filter(
+      (record) =>
+        record.kind === 'scheduleChange' && record.sessionId === session.id,
+    );
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0].cancellationReason, '教室维护');
+    assert.equal(notices[0].readAt, null);
+  }
+  assert.ok(
+    !(await overview(db, { ...parent, tenant: 'qiming' })).records.some(
+      (record) => record.sessionId === session.id,
+    ),
+  );
 });

@@ -94,12 +94,80 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
     await page.getByLabel('请假原因').fill('家中有事。');
     await button(page, '确认提交').click();
     await page.getByRole('status').getByText('操作已保存').waitFor();
+    await button(page, '请假记录').click();
+    await button(page, '撤回申请').click();
+    await page.getByText('已撤回', { exact: true }).waitFor();
+    await button(page, '孩子的课表').click();
+    await button(upcoming, '请假').click();
+    await page.getByLabel('学员', { exact: true }).selectOption({ label: '小满' });
+    await page.getByLabel('请假原因').fill('调整后的请假原因。');
+    await button(page, '确认提交').click();
+    await page.getByRole('status').getByText('操作已保存').waitFor();
     await button(page, '家长').click();
     await button(page, '机构管理员').click();
     await page.getByRole('heading', { name: '教务总览' }).waitFor();
     await button(page, '请假审批').click();
     await button(page, '批准').click();
     await page.getByText('已批准').waitFor();
+    await button(page, '课程排课').click();
+    await button(upcoming, '改期').click();
+    const rescheduledDate = new Date(Date.now() + 7 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    await page
+      .getByLabel('开始时间（北京时间）')
+      .fill(rescheduledDate + 'T16:15');
+    await page
+      .getByLabel('结束时间（北京时间）')
+      .fill(rescheduledDate + 'T17:15');
+    await button(page, '确认提交').click();
+    await upcoming.getByText(/16:15/).waitFor();
+    await button(page, '机构管理员').click();
+    await button(page, '家长').click();
+    await page.getByRole('heading', { name: '最近课务变更' }).waitFor();
+    await button(page, '查看变更记录').click();
+    await page.getByText('原时间', { exact: true }).waitFor();
+    await page.getByText(/16:15.*17:15/).waitFor();
+    await page.getByText('未读 1 条', { exact: true }).waitFor();
+    await button(page, '标记已读').click();
+    await page.getByText('已读', { exact: true }).waitFor();
+    await page.reload();
+    await page.getByRole('heading', { name: '最近课务变更' }).waitFor();
+    await page.getByText('未读 0 条', { exact: true }).waitFor();
+
+    await button(page, '孩子的课表').click();
+    await upcoming.getByText(/16:15/).waitFor();
+    await button(page, '即将上课').click();
+    await upcoming.getByText(/16:15/).waitFor();
+    await page.getByLabel('搜索记录').fill('林老师');
+    await upcoming.getByText(/16:15/).waitFor();
+    await button(page, '已结束').click();
+    await page
+      .getByRole('row')
+      .filter({ hasText: '变量与表达式回顾' })
+      .waitFor();
+    assert.equal(await upcoming.count(), 0);
+    await page.getByLabel('搜索记录').fill('没有匹配的课次');
+    await page.getByText('暂无符合条件的课次', { exact: true }).waitFor();
+    await button(page, '清空搜索').click();
+    await button(page, '全部').click();
+    await upcoming.getByText(/16:15/).waitFor();
+
+    await button(page, '请假记录').click();
+    await upcoming.getByText('已批准').waitFor();
+    await button(page, '家长').click();
+    await button(page, '授课老师').click();
+    await button(page, '课务提醒').click();
+    await page.getByText('未读 1 条', { exact: true }).waitFor();
+    await button(page, '标记已读').click();
+    await page.getByText('已读', { exact: true }).waitFor();
+
+    await page.getByText(/16:15.*17:15/).waitFor();
+    await button(page, '我的课表').click();
+    await upcoming.getByText(/16:15/).waitFor();
+    await button(page, '授课老师').click();
+    await button(page, '机构管理员').click();
+
     await button(page, '学员档案').click();
     await page
       .getByRole('row')
@@ -164,6 +232,22 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
     await button(page, '家长').click();
     await button(page, '机构管理员').click();
     await page.getByRole('heading', { name: '教务总览' }).waitFor();
+    await button(page, '课程排课').click();
+    await button(upcoming, '取消课程').click();
+    await page.getByLabel('取消原因').fill('教室临时维护。');
+    await button(page, '确认取消课程').click();
+    await upcoming.getByText('已取消', { exact: true }).waitFor();
+    await button(page, '即将上课').click();
+    assert.equal(await upcoming.count(), 0);
+    await button(page, '已取消').click();
+    await upcoming.getByText('取消原因：教室临时维护。').waitFor();
+    await button(page, '机构管理员').click();
+    await button(page, '家长').click();
+    await button(page, '课务提醒').click();
+    await page.getByText('教室临时维护。', { exact: true }).waitFor();
+    await button(page, '家长').click();
+    await button(page, '机构管理员').click();
+    await page.getByRole('heading', { name: '教务总览' }).waitFor();
     await button(page, '星河编程学院').click();
     await button(page, '启明创客中心').click();
     await button(page, '启明创客中心').waitFor();
@@ -172,6 +256,13 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
     assert.equal(await page.getByText(unique, { exact: true }).count(), 0);
     await button(page, '教务总览').click();
     await page.setViewportSize({ width: 390, height: 844 });
+    const dock = page.getByRole('navigation', { name: '快捷导航' });
+    await button(dock, '功能').click();
+    await page.getByRole('heading', { name: '功能台' }).waitFor();
+    const cards = page.locator('.module-grid > button');
+    await cards.first().waitFor();
+    assert.ok((await cards.count()) >= 6);
+
     if (process.env.QA_SCREENSHOTS)
       await page.screenshot({
         path: `${process.env.QA_SCREENSHOTS}/kidcode-mobile.png`,
@@ -181,18 +272,81 @@ const button = (page, name) => page.getByRole('button', { name, exact: true });
       await page.evaluate(() => document.documentElement.scrollWidth),
       390,
     );
+    const moduleSearch = page.getByRole('textbox', { name: '搜索功能' });
+    await moduleSearch.fill('不存在');
+    await page.getByText('未找到匹配的功能').waitFor();
+    await moduleSearch.fill('排课');
+    assert.equal(await cards.count(), 1);
+    await cards.click();
+    await page.getByRole('heading', { name: '课程排课' }).waitFor();
+    await button(dock, '首页').click();
+    await page.getByRole('heading', { name: '教务总览' }).waitFor();
     await button(page, '打开导航').click();
     await button(page, '课程排课').click();
     await page.getByRole('heading', { name: '课程排课' }).waitFor();
+    const mobileTable = page.getByRole('table');
+    const row = mobileTable.locator('.record-row').first();
+    await row.waitFor();
+    assert.equal(
+      await row.evaluate((element) => getComputedStyle(element).display),
+      'grid',
+    );
+    const mobileLabels = row.locator('.record-label');
+    assert.ok(await mobileLabels.nth(2).isVisible());
+    assert.equal(await mobileLabels.nth(4).isVisible(), false);
+    const mobileChange = mobileTable
+      .getByRole('button', { name: '改期' })
+      .first();
+    await mobileChange.click();
+    const changeSheet = page.getByRole('dialog', { name: '调整上课时间' });
+    await changeSheet.waitFor();
+    await page.keyboard.press('Escape');
+    await changeSheet.waitFor({ state: 'hidden' });
+    assert.equal(
+      await mobileTable.evaluate(
+        (element) => element.scrollWidth <= element.clientWidth,
+      ),
+      true,
+    );
+    await page.setViewportSize({ width: 320, height: 844 });
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+      320,
+    );
+    await page.setViewportSize({ width: 390, height: 844 });
+    await button(page, '新增排课').click();
+    const mobileSheet = page.getByRole('dialog', { name: '新增排课' });
+    await mobileSheet.waitFor();
+    const sheetBounds = await mobileSheet.boundingBox();
+    assert.ok(
+      sheetBounds && Math.abs(sheetBounds.y + sheetBounds.height - 844) <= 2,
+    );
+    await page.keyboard.press('Escape');
+    await mobileSheet.waitFor({ state: 'hidden' });
+
     await page.goto(new URL('/product', base).href);
     await page
       .getByRole('heading', { name: '把每一堂课，教得更好。' })
       .waitFor();
     await page.getByRole('link', { name: '进入演示工作台' }).click();
     await page.getByRole('heading', { name: '教务总览' }).waitFor();
+    const appearance = page.getByRole('combobox', { name: '外观' });
+    const scheme = () =>
+      page.evaluate(
+        () => getComputedStyle(document.documentElement).colorScheme,
+      );
+    await appearance.selectOption('dark');
+    await page.reload();
+    assert.equal(await appearance.inputValue(), 'dark');
+    assert.equal(await scheme(), 'dark');
+    await appearance.selectOption('light');
+    assert.equal(await scheme(), 'light');
+    await page.goto(new URL('/product', base).href);
+    assert.equal(await appearance.inputValue(), 'light');
+    await appearance.selectOption('system');
     assert.deepEqual(pageErrors, []);
     console.log(
-      'Chromium: lead → enrollment → order → attendance → feedback → leave approval; assignment review, family progress, tenant isolation and mobile navigation passed.',
+      'Chromium: lead → enrollment → order → attendance → feedback → leave approval → rescheduling and notice read status; assignment review, family progress, tenant isolation and mobile navigation passed.',
     );
   } finally {
     await browser.close();

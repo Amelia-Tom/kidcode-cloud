@@ -13,6 +13,8 @@ const titles: Record<string, string> = {
   course: '新建课程',
   class: '新建班级',
   session: '新增排课',
+  reschedule: '调整上课时间',
+  cancelSession: '取消课程',
   order: '登记课时订单',
   attendance: '课堂点名',
   feedback: '发布课后反馈',
@@ -20,6 +22,12 @@ const titles: Record<string, string> = {
 };
 function localDate(value: FormDataEntryValue | null) {
   return new Date(`${String(value)}:00+08:00`).toISOString();
+}
+
+function beijingInput(value?: string) {
+  return value
+    ? new Date(Date.parse(value) + 8 * 3_600_000).toISOString().slice(0, 16)
+    : undefined;
 }
 
 export function CommandDialog({
@@ -79,7 +87,7 @@ export function CommandDialog({
     try {
       const fields = new FormData(event.currentTarget);
       payload = Object.fromEntries(fields);
-      if (action === 'session') {
+      if (action === 'session' || action === 'reschedule') {
         payload.start = localDate(fields.get('start'));
         payload.end = localDate(fields.get('end'));
       }
@@ -98,6 +106,8 @@ export function CommandDialog({
         payload.expectedRevision = entry.reviewRevision ?? 0;
       } else if (entry)
         payload[action === 'enroll' ? 'leadId' : 'sessionId'] = entry.id;
+      if (action === 'reschedule' || action === 'cancelSession')
+        payload.expectedRevision = entry?.scheduleRevision ?? 0;
       const fingerprint = JSON.stringify(payload);
       if (request.current.fingerprint !== fingerprint)
         request.current = { fingerprint, key: crypto.randomUUID() };
@@ -112,6 +122,7 @@ export function CommandDialog({
 
   return (
     <dialog
+      className="business-sheet"
       aria-labelledby={titleId}
       ref={(element) => {
         dialog.current = element;
@@ -261,19 +272,47 @@ export function CommandDialog({
               {field('room', '教室', '例如 创客教室 01')}
             </>
           )}
-          {action === 'session' && (
+          {['session', 'reschedule'].includes(action) && (
             <>
-              {select('classId', '授课班级', records('class').map(option))}
-              {field('topic', '课堂主题', '例如 循环与图形')}
+              {action === 'session' && (
+                <>
+                  {select('classId', '授课班级', records('class').map(option))}
+                  {field('topic', '课堂主题', '例如 循环与图形')}
+                </>
+              )}
               <label>
                 开始时间（北京时间）
-                <input type="datetime-local" name="start" required />
+                <input
+                  type="datetime-local"
+                  name="start"
+                  required
+                  defaultValue={beijingInput(entry?.start)}
+                />
               </label>
               <label>
                 结束时间（北京时间）
-                <input type="datetime-local" name="end" required />
+                <input
+                  type="datetime-local"
+                  name="end"
+                  required
+                  defaultValue={beijingInput(entry?.end)}
+                />
               </label>
             </>
+          )}
+          {action === 'cancelSession' && (
+            <>
+              <label>
+                取消原因
+                <textarea name="reason" required maxLength={1000} rows={4} />
+              </label>
+              <p className="hint">
+                取消后会通知老师和家长。该课次停止点名与扣课，待审批的请假申请会自动关闭。
+              </p>
+            </>
+          )}
+          {action === 'reschedule' && (
+            <p className="hint">改期后，已有请假申请和审批结果仍关联本课次。</p>
           )}
           {action === 'order' && (
             <>
@@ -345,7 +384,11 @@ export function CommandDialog({
             取消
           </button>
           <button className="button primary" disabled={busy}>
-            {busy ? '提交中…' : '确认提交'}
+            {busy
+              ? '提交中…'
+              : action === 'cancelSession'
+                ? '确认取消课程'
+                : '确认提交'}
           </button>
         </div>
       </form>

@@ -1,7 +1,8 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { ArrowRight, CalendarDays, ClipboardCheck, Users } from 'lucide-react';
-import { Brand } from '../brand';
+import { CalendarDays, ChevronLeft, ClipboardCheck, Users } from 'lucide-react';
+import { AppearanceControl } from '../appearance';
+import { ModuleSymbol } from '../ios-symbols';
 
 export const metadata: Metadata = {
   title: '童码云｜少儿编程机构教务 SaaS',
@@ -28,33 +29,31 @@ const features = [
 
 export default function Product() {
   return (
-    <div className="landing">
-      <header>
-        <Brand />
-        <Link className="button primary" href="/">
-          进入演示工作台 <ArrowRight size={16} />
+    <div className="ios-product">
+      <header className="ios-product-bar">
+        <Link href="/" aria-label="返回工作台" className="ios-product-back">
+          <ChevronLeft size={25} aria-hidden="true" />
         </Link>
+        <strong>童码云</strong>
+        <AppearanceControl />
       </header>
       <main>
-        <section className="hero">
-          <div>
-            <h1>把每一堂课，教得更好。</h1>
-            <p>
-              童码云为少儿编程机构提供从招生、排课到教学与家校反馈的一体化工作台。
-            </p>
-          </div>
-        </section>
-        <section className="landing-features" aria-label="童码云功能">
-          {features.map((item) => (
-            <div className="portal-card" key={item.title}>
-              <item.icon size={25} />
-              <div>
-                <strong>{item.title}</strong>
-                <p>{item.text}</p>
-              </div>
-            </div>
+        <ModuleSymbol name="codex" size={54} />
+        <h1>把每一堂课，教得更好。</h1>
+        <p className="ios-product-intro">
+          在童码云管理少儿编程机构的招生、排课、教学与家校反馈。
+        </p>
+        <ul className="ios-product-features" aria-label="童码云功能">
+          {features.map(({ title, text, icon: Icon }) => (
+            <li key={title}>
+              <span className="ios-product-feature-icon"><Icon size={23} aria-hidden="true" /></span>
+              <div><strong>{title}</strong><p>{text}</p></div>
+            </li>
           ))}
-        </section>
+        </ul>
+        <div className="ios-product-action">
+          <Link href="/">进入演示工作台</Link>
+        </div>
       </main>
     </div>
   );

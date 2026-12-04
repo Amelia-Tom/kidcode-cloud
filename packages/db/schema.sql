@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS entity (
 );
 ALTER TABLE entity DROP CONSTRAINT IF EXISTS entity_kind_check;
 ALTER TABLE entity ADD CONSTRAINT entity_kind_check CHECK
-  (kind IN ('lead','student','course','class','session','order','attendance','feedback','leave','exercise','assignment','submission'));
+  (kind IN ('lead','student','course','class','session','order','attendance','feedback','leave','exercise','assignment','submission','scheduleChange'));
 CREATE INDEX IF NOT EXISTS entity_kind_idx ON entity (tenant_id,kind,created_at DESC);
 CREATE TABLE IF NOT EXISTS ledger (
   tenant_id text NOT NULL REFERENCES tenant(id),
